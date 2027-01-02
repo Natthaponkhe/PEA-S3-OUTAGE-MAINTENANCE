@@ -1844,6 +1844,47 @@
               <pre id="sb-sql-code" class="text-[11px] font-mono leading-relaxed p-3 rounded-xl bg-slate-900 text-slate-100 overflow-x-auto max-h-56"></pre>
               <p class="text-[11px] theme-text-muted">หมายเหตุ: หากต้องการเก็บรูปถ่ายเป็นไฟล์แยกใน Supabase Storage ให้สร้าง Bucket ชื่อ <code>outage-photos</code> (แบบ Public) เพิ่มเติม ระบบจะอัปโหลดรูปเข้า Bucket นี้ให้อัตโนมัติครับ</p>
             </div>
+
+            <!-- Google Sheets Dual-Backup Panel -->
+            <div class="surface-subtle rounded-2xl p-4 border border-emerald-500/30 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <i data-lucide="sheet" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+                  <span class="text-sm font-bold text-emerald-700 dark:text-emerald-300">สำรองข้อมูลอัตโนมัติลง Google Sheets (ควบคู่กับ Supabase)</span>
+                </div>
+                <span id="gs-status-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-black/5 dark:bg-white/10 theme-text-muted">ยังไม่เชื่อมต่อ</span>
+              </div>
+              <p class="text-xs theme-text-muted leading-relaxed">
+                เมื่อช่างหน้างานกดบันทึกงาน ระบบจะส่งข้อมูลไปเก็บที่ <strong>Supabase</strong> และสำรองลง <strong>Google Sheets</strong> ตามฟอร์ม E/O (11 ข้อ) พร้อมกันอัตโนมัติ และจะไม่ทับช่องที่ E/O กรอกเอง
+              </p>
+              <div>
+                <label for="gs-webhook-url" class="block text-xs theme-text-muted mb-1">Google Apps Script Web App URL</label>
+                <input id="gs-webhook-url" type="url" placeholder="https://script.google.com/macros/s/....../exec" class="input-field text-xs sm:text-sm font-mono" />
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" id="btn-gs-save" class="px-4 py-2 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                  <i data-lucide="save" class="w-4 h-4"></i>
+                  <span>บันทึก URL Google Sheets</span>
+                </button>
+                <button type="button" id="btn-gs-push-all" class="surface-card hover:border-emerald-500 px-3.5 py-2 min-h-[40px] rounded-xl text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                  <i data-lucide="cloud-upload" class="w-4 h-4 text-emerald-500"></i>
+                  <span>สำรองงานทั้งหมดเข้า Google Sheets</span>
+                </button>
+                <button type="button" id="btn-gs-clear" class="border border-red-300 text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40 px-3 py-2 min-h-[40px] rounded-xl text-xs font-medium cursor-pointer">
+                  ลบ URL
+                </button>
+              </div>
+              <div class="pt-2 border-t theme-border space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs font-bold text-emerald-700 dark:text-emerald-300">โค้ด Google Apps Script (Extensions → Apps Script)</span>
+                  <button type="button" id="btn-gs-copy-script" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer">
+                    <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                    <span>คัดลอกโค้ด Apps Script</span>
+                  </button>
+                </div>
+                <pre id="gs-script-code" class="text-[11px] font-mono leading-relaxed p-3 rounded-xl bg-slate-900 text-slate-100 overflow-x-auto max-h-56"></pre>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -2293,7 +2334,155 @@ CREATE POLICY "allow_all_config" ON app_config FOR ALL USING (true) WITH CHECK (
       return out;
     }
 
+    const GOOGLE_SHEETS_SCRIPT = `function doPost(e) {
+  try {
+    var payload = JSON.parse(e.postData.contents);
+    var jobs = Array.isArray(payload.jobs) ? payload.jobs : [payload];
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName('บันทึกไฟขัดข้อง') || ss.getActiveSheet();
+
+    // หัวคอลัมน์มาตรฐาน (ไม่แก้ช่องที่ E/O กรอกเอง)
+    var BASE_HEAD = ['ลำดับ','วันที่','ชื่อการไฟฟ้า','สถานที่ไฟดับ','เวลาไฟดับ','เวลาออก สนง.','เวลาจ่ายไฟ','กลับ สนง.','รหัสอุปกรณ์','สาเหตุ'];
+    var TAIL_HEAD = ['สภาพอากาศ','พนักงานช่าง','ผู้ช่วยช่าง 1','ผู้ช่วยช่าง 2','หมายเลขเหตุการณ์','หมายเลขใบงาน','หมายเหตุ','job_id'];
+
+    if (sheet.getLastRow() === 0) {
+      sheet.appendRow(BASE_HEAD.concat(['อุปกรณ์ที่ใช้ 1'], TAIL_HEAD));
+    }
+
+    var lock = LockService.getScriptLock();
+    lock.waitLock(15000);
+
+    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    var matCount = headers.filter(function(h){ return String(h).indexOf('อุปกรณ์ที่ใช้ ') === 0; }).length;
+    if (matCount < 1) matCount = 1;
+
+    // หาจำนวนอุปกรณ์สูงสุดรอบนี้ ถ้าเกินจำนวนคอลัมน์เดิม ให้แทรกคอลัมน์เพิ่มก่อน "สภาพอากาศ"
+    var neededMats = matCount;
+    jobs.forEach(function(j) {
+      var len = Array.isArray(j.usedMaterials) ? j.usedMaterials.length : 0;
+      if (len > neededMats) neededMats = len;
+    });
+    if (neededMats > matCount) {
+      var insertBeforeIdx = headers.indexOf('สภาพอากาศ') + 1; // 1-based
+      if (insertBeforeIdx < 1) insertBeforeIdx = BASE_HEAD.length + matCount + 1;
+      for (var k = matCount + 1; k <= neededMats; k++) {
+        sheet.insertColumnBefore(insertBeforeIdx);
+        sheet.getRange(1, insertBeforeIdx).setValue('อุปกรณ์ที่ใช้ ' + k);
+        insertBeforeIdx++;
+      }
+      headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+      matCount = neededMats;
+    }
+
+    var colIdx = {};
+    headers.forEach(function(h, i) { colIdx[String(h).trim()] = i; });
+    var jobCol = colIdx['job_id'];
+
+    // สร้าง map หาแถวเดิมจาก job_id
+    var lastRow = sheet.getLastRow();
+    var existingMap = {};
+    if (lastRow > 1 && jobCol !== undefined) {
+      var idVals = sheet.getRange(2, jobCol + 1, lastRow - 1, 1).getValues();
+      idVals.forEach(function(r, i) {
+        if (r[0]) existingMap[String(r[0]).trim()] = i + 2;
+      });
+    }
+
+    function fmtMat(m) {
+      if (!m || !m.item) return '';
+      var q = Number(m.qty) || 1;
+      return q > 1 ? m.item + ' x' + q : String(m.item);
+    }
+
+    jobs.forEach(function(j) {
+      var id = String(j.id || '').trim();
+      if (!id) return;
+      var mats = Array.isArray(j.usedMaterials) ? j.usedMaterials : [];
+      var dateOnly = String(j.date || '').split('T')[0];
+      var eqCode = j.location || j.feeder || '';
+      var a1 = (j.assistant && String(j.assistant).trim()) ? String(j.assistant).trim() : '-';
+      var a2 = (j.assistant2 && String(j.assistant2).trim()) ? String(j.assistant2).trim() : '-';
+
+      var rowNum = existingMap[id];
+      var isNew = !rowNum;
+      var rowArr = isNew ? new Array(headers.length).fill('') : sheet.getRange(rowNum, 1, 1, headers.length).getValues()[0];
+
+      if (isNew && colIdx['ลำดับ'] !== undefined) {
+        rowArr[colIdx['ลำดับ']] = sheet.getLastRow(); // รัน 1, 2, 3, ...
+      }
+      if (colIdx['วันที่'] !== undefined) rowArr[colIdx['วันที่']] = dateOnly;
+      if (colIdx['ชื่อการไฟฟ้า'] !== undefined) rowArr[colIdx['ชื่อการไฟฟ้า']] = j.branch || '';
+      if (colIdx['รหัสอุปกรณ์'] !== undefined) rowArr[colIdx['รหัสอุปกรณ์']] = eqCode;
+      if (colIdx['สาเหตุ'] !== undefined) rowArr[colIdx['สาเหตุ']] = j.cause || '';
+      for (var m = 1; m <= matCount; m++) {
+        var mc = colIdx['อุปกรณ์ที่ใช้ ' + m];
+        if (mc !== undefined) rowArr[mc] = fmtMat(mats[m - 1]);
+      }
+      if (colIdx['สภาพอากาศ'] !== undefined) rowArr[colIdx['สภาพอากาศ']] = j.weather || '';
+      if (colIdx['พนักงานช่าง'] !== undefined) rowArr[colIdx['พนักงานช่าง']] = j.reporter || '';
+      if (colIdx['ผู้ช่วยช่าง 1'] !== undefined) rowArr[colIdx['ผู้ช่วยช่าง 1']] = a1;
+      if (colIdx['ผู้ช่วยช่าง 2'] !== undefined) rowArr[colIdx['ผู้ช่วยช่าง 2']] = a2;
+      if (colIdx['หมายเหตุ'] !== undefined) rowArr[colIdx['หมายเหตุ']] = j.note || '';
+      if (jobCol !== undefined) rowArr[jobCol] = id;
+
+      if (isNew) {
+        sheet.appendRow(rowArr);
+        existingMap[id] = sheet.getLastRow();
+      } else {
+        sheet.getRange(rowNum, 1, 1, headers.length).setValues([rowArr]);
+      }
+    });
+
+    lock.releaseLock();
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, count: jobs.length }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}`;
+
+    function getGsWebhookUrl() {
+      return (storage.get('pea_gs_webhook', '') || '').trim();
+    }
+
+    function updateGsStatusBadge() {
+      const badge = document.getElementById('gs-status-badge');
+      if (!badge) return;
+      const url = getGsWebhookUrl();
+      if (url && url.startsWith('https://script.google.com/')) {
+        badge.textContent = 'พร้อมสำรอง Google Sheets';
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300';
+      } else {
+        badge.textContent = 'ยังไม่เชื่อมต่อ';
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-black/5 dark:bg-white/10 theme-text-muted';
+      }
+    }
+
+    async function backupJobsToGoogleSheet(jobsList, showFeedback = false) {
+      const url = getGsWebhookUrl();
+      if (!url || !url.startsWith('https://script.google.com/')) {
+        if (showFeedback) showToast('กรุณาใส่ Google Apps Script Web App URL ก่อน', 'info');
+        return;
+      }
+      const list = Array.isArray(jobsList) ? jobsList : [jobsList];
+      if (!list.length) return;
+      try {
+        await fetch(url, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ jobs: list })
+        });
+        if (showFeedback) showToast(`ส่งสำรองข้อมูล ${list.length} รายการไปที่ Google Sheets แล้ว`);
+      } catch (err) {
+        if (showFeedback) showToast('ส่งสำรองเข้า Google Sheets ไม่สำเร็จ กรุณาตรวจสอบ URL', 'error');
+      }
+    }
+
     async function syncJobInsertToSb(job) {
+      // สำรองลง Google Sheets คู่ขนานเสมอ (ทำงานได้แม้ไม่ได้ต่อ Supabase)
+      backupJobsToGoogleSheet([job], false);
       if (!sbClient || !state.sbConnected) return;
       try {
         const uploadedPhotos = await uploadJobPhotosToSb(job.id, job.photos || []);
@@ -4579,22 +4768,77 @@ CREATE POLICY "allow_all_config" ON app_config FOR ALL USING (true) WITH CHECK (
     }
 
     function exportCSV(customJobs) {
-      const headers = ['ID', 'วันที่', 'จุดรวมงาน', 'การไฟฟ้าที่สังกัด', 'ฟีดเดอร์', 'รหัสอุปกรณ์', 'พิกัด', 'ประเภทอุปกรณ์', 'หมวดสาเหตุ', 'สาเหตุย่อย', 'สภาพอากาศ', 'การแก้ไข', 'อุปกรณ์ที่ใช้แก้ไข', 'ช่างผู้ปฏิบัติงาน', 'ผู้ช่วยช่าง 1', 'ผู้ช่วยช่าง 2', 'หมายเหตุ'];
       const target = Array.isArray(customJobs) ? customJobs : state.jobs;
-      const rows = target.map(j => [
-        j.id, j.date, j.hub, j.branch, j.feeder, j.location, j.coords, j.equipment, j.causeCategory || '', j.cause, j.weather, j.resolution || (j.status === 'กำลังซ่อม' ? 'แก้ไขชั่วคราว' : 'แก้ไขแล้วเสร็จ'), (Array.isArray(j.usedMaterials) ? j.usedMaterials.map(m => `${m.item} x${m.qty}`).join('; ') : ''), j.reporter, j.assistant || '', j.assistant2 || '', j.note
-      ].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','));
-      const csv = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+      const maxMats = Math.max(
+        1,
+        ...target.map(j => Array.isArray(j.usedMaterials) ? j.usedMaterials.length : 0)
+      );
+      const matHeaders = Array.from({ length: maxMats }, (_, i) => `อุปกรณ์ที่ใช้ ${i + 1}`);
+      const headers = [
+        'ลำดับ',
+        'วันที่',
+        'ชื่อการไฟฟ้า',
+        'สถานที่ไฟดับ',
+        'เวลาไฟดับ',
+        'เวลาออก สนง.',
+        'เวลาจ่ายไฟ',
+        'กลับ สนง.',
+        'รหัสอุปกรณ์',
+        'สาเหตุ',
+        ...matHeaders,
+        'สภาพอากาศ',
+        'พนักงานช่าง',
+        'ผู้ช่วยช่าง 1',
+        'ผู้ช่วยช่าง 2',
+        'หมายเลขเหตุการณ์',
+        'หมายเลขใบงาน',
+        'หมายเหตุ'
+      ];
+
+      const fmtMat = m => {
+        if (!m || !m.item) return '';
+        const q = Number(m.qty) || 1;
+        return q > 1 ? `${m.item} x${q}` : `${m.item}`;
+      };
+
+      const rows = target.map((j, idx) => {
+        const mats = Array.isArray(j.usedMaterials) ? j.usedMaterials : [];
+        const matCols = Array.from({ length: maxMats }, (_, i) => fmtMat(mats[i]));
+        const dateOnly = String(j.date || '').split('T')[0];
+        const eqCode = j.location || j.feeder || '';
+        return [
+          idx + 1,
+          dateOnly,
+          j.branch || '',
+          '', // สถานที่ไฟดับ (เว้นให้ E/O กรอก)
+          '', // เวลาไฟดับ (เว้นให้ E/O กรอก)
+          '', // เวลาออก สนง. (เว้นให้ E/O กรอก)
+          '', // เวลาจ่ายไฟ (เว้นให้ E/O กรอก)
+          '', // กลับ สนง. (เว้นให้ E/O กรอก)
+          eqCode,
+          j.cause || '',
+          ...matCols,
+          j.weather || '',
+          j.reporter || '',
+          (j.assistant && String(j.assistant).trim()) ? j.assistant : '-',
+          (j.assistant2 && String(j.assistant2).trim()) ? j.assistant2 : '-',
+          '', // หมายเลขเหตุการณ์ (เว้นให้ E/O กรอก)
+          '', // หมายเลขใบงาน (เว้นให้ E/O กรอก)
+          j.note || ''
+        ].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',');
+      });
+
+      const csv = '\uFEFF' + [headers.map(h => `"${h}"`).join(','), ...rows].join('\n');
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `pea_outage_report_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `pea_outage_eo_sheet_${new Date().toISOString().slice(0, 10)}.csv`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      showToast('ส่งออกไฟล์ CSV เรียบร้อยแล้ว');
+      showToast(`ส่งออกไฟล์ CSV ตามฟอร์ม E/O เรียบร้อยแล้ว (${target.length} รายการ)`);
     }
 
     // =========================================================================
@@ -4914,6 +5158,42 @@ CREATE POLICY "allow_all_config" ON app_config FOR ALL USING (true) WITH CHECK (
 
       document.getElementById('btn-sb-pull').addEventListener('click', pullAllFromSupabase);
       document.getElementById('btn-sb-push').addEventListener('click', pushAllToSupabase);
+      // Google Sheets Dual-Backup Panel Init & Bindings
+      const gsCodeEl = document.getElementById('gs-script-code');
+      if (gsCodeEl) gsCodeEl.textContent = GOOGLE_SHEETS_SCRIPT;
+      const gsUrlEl = document.getElementById('gs-webhook-url');
+      if (gsUrlEl) gsUrlEl.value = getGsWebhookUrl();
+      updateGsStatusBadge();
+
+      document.getElementById('btn-gs-save')?.addEventListener('click', () => {
+        const val = (document.getElementById('gs-webhook-url')?.value || '').trim();
+        if (val && !val.startsWith('https://script.google.com/')) {
+          showToast('URL ต้องขึ้นต้นด้วย https://script.google.com/', 'error');
+          return;
+        }
+        storage.set('pea_gs_webhook', val);
+        updateGsStatusBadge();
+        showToast(val ? 'บันทึก URL Google Sheets เรียบร้อยแล้ว' : 'ล้าง URL Google Sheets แล้ว');
+      });
+
+      document.getElementById('btn-gs-push-all')?.addEventListener('click', () => {
+        backupJobsToGoogleSheet(state.jobs, true);
+      });
+
+      document.getElementById('btn-gs-clear')?.addEventListener('click', () => {
+        storage.set('pea_gs_webhook', '');
+        const input = document.getElementById('gs-webhook-url');
+        if (input) input.value = '';
+        updateGsStatusBadge();
+        showToast('ลบ URL Google Sheets แล้ว', 'info');
+      });
+
+      document.getElementById('btn-gs-copy-script')?.addEventListener('click', () => {
+        navigator.clipboard?.writeText(GOOGLE_SHEETS_SCRIPT)
+          .then(() => showToast('คัดลอกโค้ด Google Apps Script แล้ว'))
+          .catch(() => showToast('คัดลอกอัตโนมัติไม่สำเร็จ กรุณากดคัดลอกจากกล่องโค้ด', 'info'));
+      });
+
       document.getElementById('btn-sb-disconnect').addEventListener('click', () => {
         state.sbConfig = { url: '', key: '' };
         state.sbConnected = false;
